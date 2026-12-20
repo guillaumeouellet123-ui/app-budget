@@ -9,6 +9,8 @@ export interface BackupPayload {
   app: 'app-budget';
   schema: number;
   exportedAt: string;
+  basedOn?: string;          // mise à jour préparée à partir d'un export d'analyse
+  note?: string;             // résumé des changements apportés par la mise à jour
   data: Record<TableName, unknown[]>;
 }
 
@@ -120,4 +122,60 @@ export async function shareOrDownload(blob: Blob, filename: string) {
   a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 5000);
   return 'downloaded';
+}
+
+// ---------- Export pour analyse (envoyé ponctuellement à Claude, à la demande de l'utilisateur) ----------
+import { balances, budgetFor, forecast, monthTotals, spentByCategory, netWorth } from './engine';
+import { debtIndicators } from './debt';
+import { addMonthKey, monthKey, today as todayIso } from './dates';
+import { ACCOUNT_TYPES } from './types';
+import type { BudgetOverride, Recurrence, Settings } from './types';
+
+export interface AnalysisExport extends BackupPayload {
+  purpose: 'analyse';
+  summary: ReturnType<typeof buildSummary>;
+}
+
+export function buildSummary(p: BackupPayload, t: string = todayIso()) {
+  const accounts = p.data.accounts as Account[], txs = p.data.transactions as Transaction[];
+  const cats = p.data.categories as Category[], overrides = p.data.budgets as BudgetOverride[];
+  const recs = p.data.recurrences as Recurrence[];
+  const bal = balances(accounts, txs);
+  const cur = monthKey(t);
+  const months = Array.from({ length: 12 }, (_, i) => addMonthKey(cur, i - 11));
+  const liab = new Set(Object.entries(ACCOUNT_TYPES).filter(([, v]) => v.liability).map(([k]) => k));
+  return {
+    asOf: t,
+    netWorth: netWorth(accounts, bal),
+    accounts: accounts.filter(a => !a.archived).map(a => ({ id: a.id, name: a.name, type: a.type, balance: bal.get(a.id!) ?? 0, debt: a.debt ?? null })),
+    months: months.map(m => {
+      const s = spentByCategory(txs, m);
+      return {
+        month: m, ...monthTotals(txs, m),
+        categories: cats.filter(c => c.kind !== 'income').map(c => ({ id: c.id, name: c.name, kind: c.kind, spent: s.get(c.id!) ?? 0, budget: budgetFor(c, m, overrides) }))
+          .filter(x => x.spent || x.budget),
+      };
+    }),
+    debts: debtIndicators(accounts, txs, t, liab),
+    next30days: forecast(recs, txs, t, 30).map(i => ({ date: i.date, label: i.rec.label, kind: i.rec.kind, amount: i.rec.amount, overdue: i.overdue })),
+    settings: (p.data.settings as Settings[])[0] ?? null,
+  };
+}
+
+export async function exportAnalysisFile(): Promise<{ blob: Blob; filename: string; exportedAt: string }> {
+  const snap = await snapshot();
+  const payload: AnalysisExport = { ...snap, purpose: 'analyse', summary: buildSummary(snap) };
+  await saveSettings({ lastAnalysisExport: snap.exportedAt });
+  await logAction('Export pour analyse', snap.exportedAt);
+  return { blob: new Blob([JSON.stringify(payload)], { type: 'application/json' }), filename: `budget-analyse-${snap.exportedAt.slice(0, 10)}.json`, exportedAt: snap.exportedAt };
+}
+
+/**
+ * Une mise à jour préparée par Claude porte `basedOn` = date de l'export d'analyse d'origine.
+ * Retourne le nombre de transactions saisies dans l'app depuis cet export (elles seraient perdues).
+ */
+export async function changesSince(basedOn: string): Promise<number> {
+  const since = Date.parse(basedOn);
+  if (!Number.isFinite(since)) return 0;
+  return db.transactions.filter(t => (t.createdAt ?? 0) > since).count();
 }

@@ -20,6 +20,11 @@ Application web installable (PWA) de gestion financière personnelle, conçue po
 - Sauvegarde chiffrée (AES-256-GCM, PBKDF2-SHA256), restauration avec aperçu, export CSV pour Excel.
 - Modes clair et sombre, hors ligne.
 
+## Échanges ponctuels avec Claude
+1. Plus › Exporter pour analyse : crée `budget-analyse-AAAA-MM-JJ.json` (non chiffré, à envoyer seulement dans la conversation).
+2. Claude renvoie un rapport et, au besoin, un fichier de mise à jour (format sauvegarde avec `basedOn` = date de l'export).
+3. Plus › Sauvegarde › Restaurer : l'app avertit si des transactions ont été saisies depuis l'export.
+
 ## Développement
 ```
 npm install

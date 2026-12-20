@@ -5,7 +5,7 @@ import { money, money0, parseMoney, centsToInput, parsePercent } from '../lib/mo
 import { today } from '../lib/dates';
 import { db, saveSettings, logAction, requestPersistence } from '../lib/db';
 import { adjustBalance } from '../lib/store';
-import { exportBackupFile, parseBackup, restore, shareOrDownload, summarize, type BackupPayload } from '../lib/backup';
+import { exportBackupFile, exportAnalysisFile, changesSince, parseBackup, restore, shareOrDownload, summarize, type BackupPayload } from '../lib/backup';
 import { transactionsCSV } from '../lib/csv';
 import { ACCOUNT_TYPES, type Account, type AccountType, type Category, type DebtInfo } from '../lib/types';
 import { Debts } from './Debts';
@@ -33,6 +33,7 @@ export function Plus(p: { d: Data; c: Computed; view: PlusView; setView: (v: Plu
     ['debts', '📉', `Dettes et plan de remboursement · ${money0(-c.nw.debts)}`],
     ['categories', '🏷️', 'Catégories'],
     ['backup', '💾', 'Sauvegarde, restauration et export'],
+    ['backup', '📊', 'Exporter pour analyse par Claude'],
     ['settings', '⚙️', 'Réglages'],
   ];
   return <>
@@ -178,6 +179,13 @@ export function Backup(p: { d: Data; back?: () => void }) {
   const [pending, setPending] = useState<{ text: string; payload?: BackupPayload; needPass?: boolean } | null>(null);
   const [rpass, setRpass] = useState('');
   const last = p.d.settings.lastBackup;
+  const [lost, setLost] = useState(0);
+  const analyse = async () => {
+    if (!(await confirmBox('Exporter pour analyse?', 'Le fichier n’est pas chiffré, pour que Claude puisse le lire. Envoie-le seulement dans ta conversation avec Claude, puis supprime-le de Fichiers.', 'Exporter'))) return;
+    setBusy(true);
+    try { const { blob, filename } = await exportAnalysisFile(); const r = await shareOrDownload(blob, filename); if (r !== 'cancelled') toast('Fichier d’analyse prêt à envoyer'); }
+    catch (e: any) { toast(e.message ?? 'Erreur'); } finally { setBusy(false); }
+  };
 
   const doExport = async (encrypted: boolean) => {
     if (encrypted && (pass.length < 8 || pass !== pass2)) return toast(pass.length < 8 ? 'Phrase de passe : 8 caractères minimum' : 'Les deux phrases ne correspondent pas');
@@ -193,17 +201,18 @@ export function Backup(p: { d: Data; back?: () => void }) {
     const f = (e.target as HTMLInputElement).files?.[0]; (e.target as HTMLInputElement).value = '';
     if (!f) return;
     const text = await f.text();
-    try { setPending({ text, payload: await parseBackup(text) }); }
+    try { const pl = await parseBackup(text); setLost(pl.basedOn ? await changesSince(pl.basedOn) : 0); setPending({ text, payload: pl }); }
     catch (err: any) { if (err.message === 'NEEDS_PASSWORD') setPending({ text, needPass: true }); else toast(err.message); }
   };
   const unlock = async () => {
-    try { setPending({ text: pending!.text, payload: await parseBackup(pending!.text, rpass) }); setRpass(''); }
+    try { const pl = await parseBackup(pending!.text, rpass); setLost(pl.basedOn ? await changesSince(pl.basedOn) : 0); setPending({ text: pending!.text, payload: pl }); setRpass(''); }
     catch (err: any) { toast(err.message); }
   };
   const doRestore = async () => {
     const pl = pending!.payload!;
     const hasData = p.d.txs.length + p.d.accounts.length > 0;
-    if (hasData && !(await confirmBox('Remplacer toutes les données?', 'Les données actuelles de l’app seront remplacées par celles de la sauvegarde. Exporte d’abord une sauvegarde si tu veux pouvoir revenir en arrière.', 'Remplacer', true))) return;
+    const warn = lost > 0 ? ` Attention : ${lost} transaction(s) saisie(s) dans l’app depuis l’export d’analyse ne sont pas dans ce fichier et seront perdues.` : '';
+    if (hasData && !(await confirmBox(pl.basedOn ? 'Appliquer la mise à jour de Claude?' : 'Remplacer toutes les données?', 'Les données actuelles de l’app seront remplacées par celles du fichier. Exporte d’abord une sauvegarde si tu veux pouvoir revenir en arrière.' + warn, 'Remplacer', true))) return;
     await restore(pl); await requestPersistence(); setPending(null); toast('Restauration terminée');
   };
   const s = pending?.payload ? summarize(pending.payload) : null;
@@ -218,13 +227,19 @@ export function Backup(p: { d: Data; back?: () => void }) {
       <button class="btn" disabled={busy} onClick={() => doExport(true)}>Exporter (chiffrée)</button>
       <button class="btn sec" disabled={busy} onClick={csv}>Exporter les transactions (CSV pour Excel)</button>
     </div>
-    <div class="card"><h2>Restaurer</h2>
+    <div class="card"><h2>Échanger avec Claude</h2>
+      <p class="sub" style="margin-top:0">Exporte tes données au moment de ton choix et envoie le fichier dans ta conversation avec Claude. Tu recevras un rapport financier et, au besoin, un fichier de mise à jour à restaurer ci-dessous. L’app ne communique jamais d’elle-même.</p>
+      {p.d.settings.lastAnalysisExport && <p class="small c-muted">Dernier export pour analyse : {new Date(p.d.settings.lastAnalysisExport).toLocaleDateString('fr-CA', { day: 'numeric', month: 'long', year: 'numeric' })}</p>}
+      <button class="btn" disabled={busy} onClick={analyse}>Exporter pour analyse</button>
+    </div>
+    <div class="card"><h2>Restaurer une sauvegarde ou une mise à jour</h2>
       {!pending && <label class="btn sec" style="cursor:pointer">Choisir un fichier de sauvegarde<input type="file" accept=".json,application/json" style="display:none" onChange={pick} /></label>}
       {pending?.needPass && !pending.payload && <>
         <Field label="Phrase de passe de la sauvegarde"><input class="input" type="password" value={rpass} onInput={e => setRpass((e.target as HTMLInputElement).value)} /></Field>
         <button class="btn" onClick={unlock}>Déverrouiller</button><button class="btn sec" onClick={() => setPending(null)}>Annuler</button>
       </>}
       {s && <>
+        {pending?.payload?.basedOn && <div class={'banner ' + (lost > 0 ? 'bad' : 'info')}>🤝 <span>Mise à jour préparée par Claude à partir de ton export du {new Date(pending.payload.basedOn).toLocaleDateString('fr-CA', { day: 'numeric', month: 'long' })}.{pending.payload.note ? ' ' + pending.payload.note : ''}{lost > 0 ? ` ${lost} transaction(s) saisie(s) depuis seraient perdues : fais un nouvel export d’analyse plutôt.` : ''}</span></div>}
         <div class="kv"><span>Créée le</span><span>{new Date(s.exportedAt).toLocaleString('fr-CA')}</span></div>
         <div class="kv"><span>Comptes</span><span>{s.accounts}</span></div>
         <div class="kv"><span>Transactions</span><span>{s.transactions}{s.first ? ` (${s.first} au ${s.last})` : ''}</span></div>

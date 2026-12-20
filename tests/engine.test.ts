@@ -3,7 +3,7 @@ import { parseMoney, money, centsToInput, parsePercent } from '../src/lib/money'
 import { addMonths, addDays, diffDays, monthEnd } from '../src/lib/dates';
 import { available, balances, budgetFor, dueAutoPostings, forecast, monthTotals, netWorth, nextPay, occurrences, paysPerMonth, projection, spentByCategory, txFromOccurrence } from '../src/lib/engine';
 import { effectiveAnnual, payoff, periodicRate, simulatePlan, monthlyMin, debtIndicators } from '../src/lib/debt';
-import { encrypt, decrypt } from '../src/lib/backup';
+import { encrypt, decrypt, buildSummary } from '../src/lib/backup';
 import { transactionsCSV } from '../src/lib/csv';
 import type { Account, Category, DebtInfo, Recurrence, Transaction } from '../src/lib/types';
 
@@ -229,5 +229,20 @@ describe('indicateurs de dettes', () => {
     const expected = (1970000 * 0.052 + 350000 * 0.209) / 365;
     expect(ind.interestPerDay).toBe(Math.round(expected));
     expect(ind.utilization).toBeCloseTo((1970000 + 350000) / 3750000, 10);
+  });
+});
+
+describe('export pour analyse', () => {
+  it('résume 12 mois, la valeur nette et les dettes', () => {
+    const payload: any = { app: 'app-budget', schema: 1, exportedAt: '2026-12-20T00:00:00Z', data: {
+      accounts, categories: [{ id: 10, name: 'Épicerie', icon: '', kind: 'variable', budget: 50000, order: 0 }],
+      transactions: [T({ id: 1, accountId: 2, amount: -8000, categoryId: 10, date: '2026-12-05' })],
+      recurrences: [], budgets: [], settings: [], log: [] } };
+    const s = buildSummary(payload, '2026-12-20');
+    expect(s.months).toHaveLength(12);
+    expect(s.months[11].month).toBe('2026-12');
+    expect(s.months[11].categories[0]).toMatchObject({ name: 'Épicerie', spent: 8000, budget: 50000 });
+    expect(s.netWorth.net).toBe(200000 - 58000 + 1000000);
+    expect(s.debts.owed).toBe(58000);
   });
 });

@@ -109,6 +109,7 @@ export interface Settings {
   setupDone: boolean;
   theme: 'auto' | 'light' | 'dark';
   lastBackup?: number;       // horodatage ms
+  lastAnalysisExport?: string; // date ISO du dernier export pour analyse
   backupReminderDays: number;
   defaultAccountId?: number;
   includeCardsInAvailable: boolean;
