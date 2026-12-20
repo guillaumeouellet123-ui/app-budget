@@ -1,6 +1,6 @@
-// Généré automatiquement. Version 995a5c8e44f1
-const CACHE = 'budget-995a5c8e44f1';
-const URLS = ["./","assets/index-3YB0oygj.css","assets/index-B-MYPnpl.js","icons/apple-touch-icon.png","icons/icon-192.png","icons/icon-512.png","manifest.webmanifest"];
+// Généré automatiquement. Version 9d8d9ba32862
+const CACHE = 'budget-9d8d9ba32862';
+const URLS = ["./","assets/index-3YB0oygj.css","assets/index-Ceb8_hyY.js","icons/apple-touch-icon.png","icons/icon-192.png","icons/icon-512.png","manifest.webmanifest"];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(URLS))); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('budget-') && k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 self.addEventListener('message', e => { if (e.data === 'SKIP_WAITING') self.skipWaiting(); });

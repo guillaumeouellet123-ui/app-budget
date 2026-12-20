@@ -7,6 +7,7 @@ import { simulatePlan, monthlyInterest, monthlyMin, type PlanDebt } from '../lib
 import { saveSettings } from '../lib/db';
 import { ACCOUNT_TYPES, type Account } from '../lib/types';
 import type { TxPreset } from './TxForm';
+import { DebtSignals } from '../ui/DebtSignals';
 
 const FREQ = { monthly: '/mois', biweekly: '/2 sem.', weekly: '/sem.' } as const;
 
@@ -45,6 +46,7 @@ export function Debts(p: { d: Data; c: Computed; back: () => void; pay: (preset:
       {draws > repaid && <p class="small c-bad" style="margin:8px 0 0">Tu retires plus que tu rembourses : la dette augmente.</p>}
     </div>
 
+    <DebtSignals d={d} c={c} />
     {debts.map(a => {
       const o = owed(a), proj = debtProjection(a, c.bal.get(a.id!) ?? 0, c.t);
       const lim = a.debt?.creditLimit;

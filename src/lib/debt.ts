@@ -1,4 +1,5 @@
 // Calculs de dettes : intérêts, date de libération, plan de remboursement accéléré.
+import type { Account, Transaction } from './types';
 import { addMonths, addDays, type ISODate } from './dates';
 import type { DebtInfo } from './types';
 
@@ -89,4 +90,71 @@ export function simulatePlan(debts: PlanDebt[], extra: number, strategy: 'avalan
   }
   const payable = !st.some(x => x.bal > 0);
   return { months: payable ? month : Infinity, interest: payable ? interest : Infinity, payable, order, payoffMonth };
+}
+
+// ---------- Indicateurs de remboursement ----------
+
+export interface DebtIndicators {
+  owed: number;              // total dû aujourd'hui (cents, positif)
+  owedMonthStart: number;    // total dû au début du mois (ou à l'ouverture si plus récente)
+  monthChange: number;       // négatif = la dette baisse
+  startOwed: number;         // total dû à la date d'ouverture la plus ancienne
+  progress: number;          // part remboursée depuis le début (0 à 1)
+  repaidMonth: number;       // remboursements reçus ce mois (marges, cartes, prêts)
+  drawnMonth: number;        // retraits et avances sur marges et cartes ce mois
+  daysSinceDraw: number;     // jours sans nouveau retrait sur une marge ou avance de carte
+  lastDraw: string | null;
+  interestPerDay: number;    // coût quotidien approximatif des intérêts
+  utilization: number | null; // part des limites de crédit utilisée (cartes et marges)
+}
+
+const owedOf = (accs: Account[], txs: Transaction[], asOf: string) => {
+  let s = 0;
+  for (const a of accs) {
+    if (a.openingDate > asOf) continue;
+    let b = a.openingBalance;
+    for (const t of txs) if (t.accountId === a.id && t.date >= a.openingDate && t.date <= asOf) b += t.amount;
+    s += Math.max(0, -b);
+  }
+  return s;
+};
+
+export function debtIndicators(accounts: Account[], txs: Transaction[], todayIso: string, liabilityTypes: Set<string>): DebtIndicators {
+  const debts = accounts.filter(a => !a.archived && liabilityTypes.has(a.type) && !a.debt?.balanceUnknown);
+  const ids = new Set(debts.map(a => a.id!));
+  const revolving = new Set(debts.filter(a => a.type === 'marge' || a.type === 'credit').map(a => a.id!));
+  const dtx = txs.filter(t => ids.has(t.accountId));
+  const owed = owedOf(debts, dtx, todayIso);
+  const firstOpen = debts.reduce((m, a) => a.openingDate < m ? a.openingDate : m, todayIso);
+  const monthStart = todayIso.slice(0, 8) + '01';
+  const msRef = monthStart > firstOpen ? monthStart : firstOpen;
+  // solde au début du mois = juste avant le 1er (veille)
+  const dayBefore = (iso: string) => { const d = new Date(iso + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() - 1); return d.toISOString().slice(0, 10); };
+  const owedMonthStart = msRef === firstOpen ? owedOf(debts, dtx.filter(t => t.date < firstOpen), firstOpen) : owedOf(debts, dtx, dayBefore(msRef));
+  const startOwed = owedOf(debts, dtx.filter(t => t.date < firstOpen), firstOpen);
+  let repaidMonth = 0, drawnMonth = 0, lastDraw: string | null = null;
+  for (const t of dtx) {
+    if (t.date < firstOpen) continue;
+    const a = debts.find(x => x.id === t.accountId)!;
+    if (t.date < a.openingDate) continue;
+    const isDraw = revolving.has(t.accountId) && t.kind === 'transfer' && t.amount < 0;
+    if (isDraw && (!lastDraw || t.date > lastDraw)) lastDraw = t.date;
+    if (t.date < monthStart) continue;
+    if (t.kind === 'transfer' && t.amount > 0) repaidMonth += t.amount;
+    if (isDraw) drawnMonth -= t.amount;
+  }
+  const since = lastDraw ?? firstOpen;
+  const daysSinceDraw = Math.max(0, Math.round((Date.parse(todayIso) - Date.parse(since)) / 864e5));
+  let interestPerDay = 0, lim = 0, used = 0;
+  for (const a of debts) {
+    const o = owedOf([a], dtx, todayIso);
+    if (a.debt) interestPerDay += o * periodicRate(a.debt, 12) * 12 / 365; // cohérent avec monthlyInterest
+    if (revolving.has(a.id!) && a.debt?.creditLimit) { lim += a.debt.creditLimit; used += o; }
+  }
+  return {
+    owed, owedMonthStart, monthChange: owed - owedMonthStart, startOwed,
+    progress: startOwed > 0 ? Math.max(0, Math.min(1, (startOwed - owed) / startOwed)) : 0,
+    repaidMonth, drawnMonth, daysSinceDraw, lastDraw,
+    interestPerDay: Math.round(interestPerDay), utilization: lim > 0 ? used / lim : null,
+  };
 }

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { parseMoney, money, centsToInput, parsePercent } from '../src/lib/money';
 import { addMonths, addDays, diffDays, monthEnd } from '../src/lib/dates';
 import { available, balances, budgetFor, dueAutoPostings, forecast, monthTotals, netWorth, nextPay, occurrences, paysPerMonth, projection, spentByCategory, txFromOccurrence } from '../src/lib/engine';
-import { effectiveAnnual, payoff, periodicRate, simulatePlan, monthlyMin } from '../src/lib/debt';
+import { effectiveAnnual, payoff, periodicRate, simulatePlan, monthlyMin, debtIndicators } from '../src/lib/debt';
 import { encrypt, decrypt } from '../src/lib/backup';
 import { transactionsCSV } from '../src/lib/csv';
 import type { Account, Category, DebtInfo, Recurrence, Transaction } from '../src/lib/types';
@@ -193,5 +193,41 @@ describe('sauvegarde chiffrée et CSV', () => {
   it('CSV pour Excel : point-virgule et virgule décimale', () => {
     const csv = transactionsCSV([T({ id: 1, amount: -1234, payee: 'IGA; Beloeil', categoryId: 10 })], accounts, [{ id: 10, name: 'Épicerie', icon: '', kind: 'variable', budget: 0, order: 0 }]);
     expect(csv).toContain('2026-12-01;Dépense;Chèques;Épicerie;"IGA; Beloeil";-12,34;');
+  });
+});
+
+describe('indicateurs de dettes', () => {
+  const LIAB = new Set(['credit', 'marge', 'pret', 'hypotheque', 'autre_dette']);
+  const accs: Account[] = [
+    { id: 1, name: 'Chèques', type: 'cheques', openingBalance: 100000, openingDate: '2026-11-15', spending: true, order: 0 },
+    { id: 2, name: 'Marge', type: 'marge', openingBalance: -2000000, openingDate: '2026-11-15', spending: false, order: 1, debt: { rate: 5.2, compounding: 'monthly', minPayment: 10000, paymentFreq: 'monthly', inPlan: true, creditLimit: 3000000 } },
+    { id: 3, name: 'Visa', type: 'credit', openingBalance: -400000, openingDate: '2026-11-15', spending: false, order: 2, debt: { rate: 20.9, compounding: 'monthly', minPayment: 20000, paymentFreq: 'monthly', inPlan: true, creditLimit: 750000 } },
+  ];
+  const txs: Transaction[] = [
+    T({ accountId: 2, amount: -50000, kind: 'transfer', transferId: 'a', date: '2026-11-20' }), // retrait marge (nov.)
+    T({ accountId: 1, amount: 50000, kind: 'transfer', transferId: 'a', date: '2026-11-20' }),
+    T({ accountId: 2, amount: 100000, kind: 'transfer', transferId: 'b', date: '2026-12-05' }), // remboursement marge (déc.)
+    T({ accountId: 3, amount: 80000, kind: 'transfer', transferId: 'c', date: '2026-12-06' }),  // paiement Visa
+    T({ accountId: 3, amount: -30000, kind: 'expense', date: '2026-12-07' }),                   // achat Visa
+    T({ accountId: 2, amount: -20000, kind: 'transfer', transferId: 'd', date: '2026-12-10' }), // retrait marge (déc.)
+  ];
+  const ind = debtIndicators(accs, txs, '2026-12-20', LIAB);
+  it('variation du mois et progression', () => {
+    expect(ind.owedMonthStart).toBe(2000000 + 50000 + 400000);
+    expect(ind.owed).toBe(2000000 + 50000 - 100000 + 20000 + 400000 - 80000 + 30000);
+    expect(ind.monthChange).toBe(-100000 + 20000 - 80000 + 30000);
+    expect(ind.startOwed).toBe(2400000);
+    expect(ind.progress).toBeCloseTo((2400000 - ind.owed) / 2400000, 10);
+  });
+  it('remboursé vs réemprunté ce mois, jours sans retrait', () => {
+    expect(ind.repaidMonth).toBe(180000);
+    expect(ind.drawnMonth).toBe(20000);
+    expect(ind.lastDraw).toBe('2026-12-10');
+    expect(ind.daysSinceDraw).toBe(10);
+  });
+  it('coût des intérêts par jour et utilisation du crédit', () => {
+    const expected = (1970000 * 0.052 + 350000 * 0.209) / 365;
+    expect(ind.interestPerDay).toBe(Math.round(expected));
+    expect(ind.utilization).toBeCloseTo((1970000 + 350000) / 3750000, 10);
   });
 });

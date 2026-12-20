@@ -4,13 +4,14 @@ import { money, money0 } from '../lib/money';
 import { addDays, fmtLong, fmtShort, relDays, monthKey } from '../lib/dates';
 import { monthTotals } from '../lib/engine';
 import type { Nav } from '../App';
+import { DebtSignals } from '../ui/DebtSignals';
 
 export function Home(p: { d: Data; c: Computed; nav: Nav }) {
   const { d, c, nav } = p;
   const days = d.settings.lastBackup ? Math.floor((Date.now() - d.settings.lastBackup) / 864e5) : null;
   const backupLate = days === null || days >= d.settings.backupReminderDays;
   const watch = d.categories.filter(x => !x.archived && x.kind !== 'income').map(x => ({ x, s: catStatus(x, c.month, d, c.spent) }))
-    .filter(o => o.s.budget > 0).sort((a, b) => b.s.ratio - a.s.ratio).slice(0, 3);
+    .filter(o => o.s.budget > 0 && o.x.kind !== 'fixed' && o.s.spent > 0).sort((a, b) => b.s.ratio - a.s.ratio).slice(0, 3);
   const mt = monthTotals(d.txs, c.month);
   const budTotal = d.categories.filter(x => x.kind !== 'income' && !x.archived).reduce((s, x) => s + catStatus(x, c.month, d, c.spent).budget, 0);
   const next7 = c.items.filter(i => i.date <= addDays(c.t, 7));
@@ -67,6 +68,7 @@ export function Home(p: { d: Data; c: Computed; nav: Nav }) {
       <h2>Dettes</h2>
       <div class="between"><span class="mid-big c-bad">{money0(debtTotal)}</span><span class="link small">Plan de remboursement ›</span></div>
     </button>}
+    {c.debts.length > 0 && <DebtSignals d={d} c={c} compact />}
 
     <button class="card" style="display:block;width:100%;text-align:left" onClick={() => nav.go('plus', 'accounts')}>
       <h2>Valeur nette</h2>
